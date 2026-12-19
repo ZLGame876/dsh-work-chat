@@ -1,0 +1,4 @@
+- insert:
+    - id: work-chat
+      name: '@local/dsh-work-chat'
+      config: {}

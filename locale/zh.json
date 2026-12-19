@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "工作 / 网页版聊天",
+    "description": "在同一个 DSH 窗口里切换「工作」和「网页版聊天」：工作是原生 Agent 界面；网页版聊天用桌面 webview 内嵌 DeepSeek 官网，不消耗 API token。"
+  }
+}

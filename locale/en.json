@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Work / Web Chat",
+    "description": "Switch between Work (the native DSH Agent UI) and Web Chat (the official DeepSeek website embedded in a desktop webview) inside one DSH window. Web Chat does not use DSH API tokens."
+  }
+}
