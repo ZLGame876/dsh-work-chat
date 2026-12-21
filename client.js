@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({
       badReservation: '网页会话初始化失败：返回值无效。',
       paste: '粘贴',
       copy: '复制',
+      copyImage: '复制图片',
       cut: '剪切',
       selectAll: '全选',
     }
@@ -52,6 +53,7 @@ window.__ModuleLoader__.load({
       badReservation: 'Web session initialization failed: invalid reservation.',
       paste: 'Paste',
       copy: 'Copy',
+      copyImage: 'Copy image',
       cut: 'Cut',
       selectAll: 'Select all',
     }
@@ -419,20 +421,30 @@ window.__ModuleLoader__.load({
               const pageY = typeof params.y === 'number' ? params.y : 0
               const flags = params.editFlags && typeof params.editFlags === 'object' ? params.editFlags : {}
               const editable = params.isEditable === true
-              const hasSelection = typeof params.selectionText === 'string' && params.selectionText.length > 0
-              if (!editable && !hasSelection) return
+              const selectionText = typeof params.selectionText === 'string' ? params.selectionText : ''
+              const hasSelection = selectionText.length > 0
+              const hasImage = params.mediaType === 'image' || params.hasImageContents === true
+              const canCopyImage = hasImage
+                && (typeof view.copyImageAt === 'function' || typeof view.executeJavaScript === 'function')
               const winW = globalThis.innerWidth || 1280
               const winH = globalThis.innerHeight || 821
+              const menuX = Math.max(8, Math.min(winW - 130, pageX))
+              const menuY = Math.max(8, Math.min(winH - 150, pageY))
+              if (!editable && !hasSelection && !canCopyImage) return
               // Electron's webview context-menu params x/y are window
               // coordinates; the guest's elementFromPoint wants coordinates
               // relative to the webview's own box.
               setCtxMenu({
-                x: Math.max(8, Math.min(winW - 130, pageX)),
-                y: Math.max(8, Math.min(winH - 150, pageY)),
+                x: menuX,
+                y: menuY,
                 pageX: Math.max(0, Math.round(pageX - rect.left)),
                 pageY: Math.max(0, Math.round(pageY - rect.top)),
                 editable,
-                canCopy: flags.canCopy !== undefined ? flags.canCopy === true : hasSelection,
+                // A text selection is enough to copy even when the target
+                // isn't an editable element or editFlags.canCopy is stale.
+                canCopy: hasSelection || flags.canCopy === true,
+                canCopyImage,
+                selectionText,
                 canCut: flags.canCut !== undefined ? flags.canCut === true : editable && hasSelection,
                 canSelectAll: flags.canSelectAll !== undefined ? flags.canSelectAll === true : editable,
               })
@@ -483,10 +495,67 @@ window.__ModuleLoader__.load({
         createGuest()
       }
 
-      const runViewAction = (action, menu) => {
+      const runViewAction = async (action, menu) => {
         setCtxMenu(null)
         const view = viewRef.current
         if (!view) return
+        if (action === 'copyImage' && menu) {
+          try {
+            if (typeof view.copyImageAt === 'function') {
+              view.copyImageAt(menu.pageX, menu.pageY)
+              return
+            }
+            if (typeof view.executeJavaScript !== 'function') return
+            // This Electron webview build exposes no copyImageAt() DOM method.
+            // Copy from the guest page instead: find the image at the guest
+            // point, turn its bytes into PNG, and write that PNG to the
+            // clipboard through the Clipboard API (with userGesture=true).
+            if (typeof view.focus === 'function') { try { view.focus() } catch {} }
+            const x = Number(menu.pageX) || 0
+            const y = Number(menu.pageY) || 0
+            const script = [
+              '(async () => { try {',
+              'const x = ' + x + '; const y = ' + y + ';',
+              'let img = null;',
+              'const raw = document.elementFromPoint(x, y);',
+              'if (raw) { img = raw.tagName === "IMG" ? raw : (raw.closest ? raw.closest("img") : null); }',
+              'if (!img) { for (const candidate of Array.from(document.images || [])) { const rect = candidate.getBoundingClientRect(); if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom && rect.width > 0 && rect.height > 0) { img = candidate; break; } } }',
+              'if (!img) return { ok: false, error: "no image at point" };',
+              'const src = img.currentSrc || img.src; if (!src) return { ok: false, error: "image has no source" };',
+              'const response = await fetch(src, { credentials: "include" });',
+              'if (!response.ok) return { ok: false, error: "fetch " + response.status };',
+              'const blob = await response.blob();',
+              'let png = blob;',
+              'if (blob.type !== "image/png") { const bitmap = await createImageBitmap(blob); const canvas = new OffscreenCanvas(bitmap.width, bitmap.height); const context = canvas.getContext("2d"); context.drawImage(bitmap, 0, 0); png = await canvas.convertToBlob({ type: "image/png" }); }',
+              'await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);',
+              'return { ok: true, width: img.naturalWidth, height: img.naturalHeight, type: blob.type };',
+              '} catch (error) { return { ok: false, error: String((error && error.message) || error) }; } })()',
+            ].join('')
+            await view.executeJavaScript(script, true)
+          } catch {}
+          return
+        }
+        if (action === 'copy' && menu && typeof menu.selectionText === 'string' && menu.selectionText.length > 0) {
+          // The host menu button may take focus from the guest, and a
+          // non-editable selection can lose the webContents copy target.
+          // Write the captured selection text from the host first; fall back
+          // to the guest copy command for environments that deny that API.
+          let copied = false
+          try {
+            const clipboard = globalThis.navigator && globalThis.navigator.clipboard
+            if (clipboard && typeof clipboard.writeText === 'function') {
+              await clipboard.writeText(menu.selectionText)
+              copied = true
+            }
+          } catch {}
+          if (!copied) {
+            try {
+              if (typeof view.focus === 'function') view.focus()
+              if (typeof view.copy === 'function') view.copy()
+            } catch {}
+          }
+          return
+        }
         const command = () => {
           try {
             // The host menu button has focus right now; return focus to the
@@ -538,6 +607,7 @@ window.__ModuleLoader__.load({
       if (ctxMenu) {
         if (ctxMenu.editable) menuItems.push({ id: 'paste', label: t('paste') })
         if (ctxMenu.canCopy) menuItems.push({ id: 'copy', label: t('copy') })
+        if (ctxMenu.canCopyImage) menuItems.push({ id: 'copyImage', label: t('copyImage') })
         if (ctxMenu.canCut) menuItems.push({ id: 'cut', label: t('cut') })
         if (ctxMenu.canSelectAll) menuItems.push({ id: 'selectAll', label: t('selectAll') })
       }

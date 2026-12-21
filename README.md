@@ -11,9 +11,14 @@ After installing/restarting DSH, a small segmented control **工作 | 网页版�
 
 The chat webview is created lazily on the first switch to Web Chat and kept alive while hidden, so switching back and forth does not reload the page or lose the current conversation. `userToken` from the official chat page is saved to DSH `localStorage` under `dsh-work-chat:login:v1` (plain text, local only) and restored once on the next load so you do not need to log in again after every restart. Explicitly logging out on the page clears the stored copy. To remove it manually, clear that localStorage key in the DSH app.
 
-### Right-click editing menu
+### Right-click menu: text and images
 
-Electron's leased `<webview>` has no default context menu. This plugin adds a small host-drawn right-click menu inside Web Chat: **粘贴 / 复制 / 剪切 / 全选** as applicable. In an editable field, right-click shows 粘贴; the menu item focuses the editable element under the pointer inside the guest and sends the editing command directly to that guest (`view.paste()`, `view.copy()`, `view.cut()`, `view.selectAll()`). A transparent backdrop closes the menu on an outside click, and Escape closes it too.
+Electron's leased `<webview>` has no default context menu. This plugin adds a small host-drawn right-click menu inside Web Chat:
+
+- **Text**: select text and right-click → **复制**. The captured selection text is written to the clipboard from the host (so it also works for non-editable selection after the host menu takes focus), with the guest `view.copy()` as fallback. Editable fields also show **粘贴 / 剪切 / 全选**.
+- **Images**: right-click an image in a message → **复制图片**. If the Electron `<webview>` DOM exposes `copyImageAt(x, y)`, that is used. On builds without that DOM method (this DSH desktop build reports `copyImageAt=undefined`), the plugin runs a small script inside the guest: it finds the image at the clicked guest point, reads its bytes via `fetch`, converts non-PNG to PNG if needed (`createImageBitmap` + `OffscreenCanvas`), and writes it with `navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])` using `executeJavaScript(script, true)` for the user gesture.
+- The menu only appears for a text selection, an editable target, or an image media target; a transparent backdrop closes it on an outside click, and Escape closes it too.
+- The host-side script requires the Web Chat guest origin (`chat.deepseek.com`) to be loaded and the Electron app to grant clipboard-write for the guest page.
 
 ### Third-party cleanup
 
