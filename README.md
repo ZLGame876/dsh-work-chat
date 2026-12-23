@@ -16,9 +16,11 @@ The chat webview is created lazily on the first switch to Web Chat and kept aliv
 Electron's leased `<webview>` has no default context menu. This plugin adds a small host-drawn right-click menu inside Web Chat:
 
 - **Text**: select text and right-click → **复制**. The captured selection text is written to the clipboard from the host (so it also works for non-editable selection after the host menu takes focus), with the guest `view.copy()` as fallback. Editable fields also show **粘贴 / 剪切 / 全选**.
-- **Images**: right-click an image in a message → **复制图片**. If the Electron `<webview>` DOM exposes `copyImageAt(x, y)`, that is used. On builds without that DOM method (this DSH desktop build reports `copyImageAt=undefined`), the plugin runs a small script inside the guest: it finds the image at the clicked guest point, reads its bytes via `fetch`, converts non-PNG to PNG if needed (`createImageBitmap` + `OffscreenCanvas`), and writes it with `navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])` using `executeJavaScript(script, true)` for the user gesture.
+- **Images**: right-click an image in a message → **复制图片**. If the Electron `<webview>` DOM exposes `copyImageAt(x, y)`, that is used. On builds without that DOM method (this DSH desktop build reports `copyImageAt=undefined`), a small script inside the guest finds the image at the clicked guest point, fetches its bytes, converts non-PNG to PNG if needed (`createImageBitmap` + `OffscreenCanvas`), and returns a PNG data URL. The **host renderer** then writes that PNG with `navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])`.
+- Image fetching handles the two DeepSeek image sources: a fresh upload may be a same-page `blob:` URL, while a reloaded conversation serves images from the cross-origin `files.deepseeksvc.com` CDN. The guest tries `fetch(src, { credentials: 'omit' })` first (the CDN's signed URL passes CORS anonymously); `credentials: 'include'` is the fallback for same-origin images. The current Electron build denies clipboard-write in the guest document, so the clipboard write happens in the host only.
+- A small toast reports **已复制图片 / 已复制图片失败** after the click; failures are no longer swallowed silently.
 - The menu only appears for a text selection, an editable target, or an image media target; a transparent backdrop closes it on an outside click, and Escape closes it too.
-- The host-side script requires the Web Chat guest origin (`chat.deepseek.com`) to be loaded and the Electron app to grant clipboard-write for the guest page.
+- Clipboard-write permission is required from the DSH host document (the same permission that text copying uses).
 
 ### Third-party cleanup
 

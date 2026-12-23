@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
       paste: '粘贴',
       copy: '复制',
       copyImage: '复制图片',
+      imageCopied: '已复制图片',
+      copyImageFailed: '复制图片失败：{message}',
       cut: '剪切',
       selectAll: '全选',
     }
@@ -54,6 +56,8 @@ window.__ModuleLoader__.load({
       paste: 'Paste',
       copy: 'Copy',
       copyImage: 'Copy image',
+      imageCopied: 'Image copied',
+      copyImageFailed: 'Copy image failed: {message}',
       cut: 'Cut',
       selectAll: 'Select all',
     }
@@ -217,6 +221,7 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = useState('idle') // idle | acquiring | loading | ready | error
       const [error, setError] = useState('')
       const [ctxMenu, setCtxMenu] = useState(null)
+      const [copyNotice, setCopyNotice] = useState('')
 
       const containerRef = useRef(null)
       const viewRef = useRef(null)
@@ -226,6 +231,7 @@ window.__ModuleLoader__.load({
       const failedRef = useRef(false)
       const restoreAttemptedRef = useRef(null)
       const restoringRef = useRef(false)
+      const copyNoticeTimerRef = useRef(null)
 
       const destroyGuest = useCallback(() => {
         setCtxMenu(null)
@@ -465,6 +471,10 @@ window.__ModuleLoader__.load({
         aliveRef.current = true
         return () => {
           aliveRef.current = false
+          if (copyNoticeTimerRef.current) {
+            clearTimeout(copyNoticeTimerRef.current)
+            copyNoticeTimerRef.current = null
+          }
           destroyGuest()
         }
       }, [destroyGuest])
@@ -494,6 +504,14 @@ window.__ModuleLoader__.load({
         // did not change.
         createGuest()
       }
+      const showCopyNotice = (text) => {
+        setCopyNotice(text)
+        if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current)
+        copyNoticeTimerRef.current = setTimeout(() => {
+          copyNoticeTimerRef.current = null
+          setCopyNotice('')
+        }, 2600)
+      }
 
       const runViewAction = async (action, menu) => {
         setCtxMenu(null)
@@ -503,14 +521,16 @@ window.__ModuleLoader__.load({
           try {
             if (typeof view.copyImageAt === 'function') {
               view.copyImageAt(menu.pageX, menu.pageY)
+              showCopyNotice(t('imageCopied'))
               return
             }
             if (typeof view.executeJavaScript !== 'function') return
             // This Electron webview build exposes no copyImageAt() DOM method.
             // Copy from the guest page instead: find the image at the guest
-            // point, turn its bytes into PNG, and write that PNG to the
-            // clipboard through the Clipboard API (with userGesture=true).
-            if (typeof view.focus === 'function') { try { view.focus() } catch {} }
+            // point, fetch its bytes, turn them into PNG, and return a data
+            // URL. The host renderer then writes the PNG through its own
+            // Clipboard API: the guest document's clipboard-write permission
+            // is denied in current DSH/Electron builds.
             const x = Number(menu.pageX) || 0
             const y = Number(menu.pageY) || 0
             const script = [
@@ -522,17 +542,33 @@ window.__ModuleLoader__.load({
               'if (!img) { for (const candidate of Array.from(document.images || [])) { const rect = candidate.getBoundingClientRect(); if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom && rect.width > 0 && rect.height > 0) { img = candidate; break; } } }',
               'if (!img) return { ok: false, error: "no image at point" };',
               'const src = img.currentSrc || img.src; if (!src) return { ok: false, error: "image has no source" };',
-              'const response = await fetch(src, { credentials: "include" });',
-              'if (!response.ok) return { ok: false, error: "fetch " + response.status };',
+              // Reloaded conversations serve images from the cross-origin
+              // files.deepseeksvc.com CDN. Its signed URL is readable with
+              // anonymous CORS, but a credentialed fetch fails CORS. Try
+              // anonymous first, then credentialed for same-origin images.
+              'let response = null; let lastError = "";',
+              'for (const credentials of ["omit", "include"]) { try { const r = await fetch(src, { credentials }); if (r.ok) { response = r; break; } lastError = "fetch " + r.status; } catch (e) { lastError = String((e && e.message) || e); } }',
+              'if (!response) return { ok: false, error: lastError || "fetch failed" };',
               'const blob = await response.blob();',
               'let png = blob;',
               'if (blob.type !== "image/png") { const bitmap = await createImageBitmap(blob); const canvas = new OffscreenCanvas(bitmap.width, bitmap.height); const context = canvas.getContext("2d"); context.drawImage(bitmap, 0, 0); png = await canvas.convertToBlob({ type: "image/png" }); }',
-              'await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);',
-              'return { ok: true, width: img.naturalWidth, height: img.naturalHeight, type: blob.type };',
+              'const dataUrl = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result || "")); reader.onerror = () => reject(reader.error || new Error("image read failed")); reader.readAsDataURL(png); });',
+              'return { ok: true, dataUrl, width: img.naturalWidth, height: img.naturalHeight, type: blob.type };',
               '} catch (error) { return { ok: false, error: String((error && error.message) || error) }; } })()',
             ].join('')
-            await view.executeJavaScript(script, true)
-          } catch {}
+            const result = await view.executeJavaScript(script, true)
+            if (!result || !result.ok) throw new Error(String((result && result.error) || 'unknown'))
+            const clipboard = globalThis.navigator && globalThis.navigator.clipboard
+            if (!clipboard || typeof clipboard.write !== 'function' || typeof globalThis.ClipboardItem !== 'function') {
+              throw new Error('clipboard image write unavailable')
+            }
+            const pngBlob = await (await fetch(result.dataUrl)).blob()
+            try { globalThis.focus() } catch {}
+            await clipboard.write([new globalThis.ClipboardItem({ 'image/png': pngBlob })])
+            showCopyNotice(t('imageCopied'))
+          } catch (err) {
+            showCopyNotice(t('copyImageFailed', { message: String((err && err.message) || err) }))
+          }
           return
         }
         if (action === 'copy' && menu && typeof menu.selectionText === 'string' && menu.selectionText.length > 0) {
@@ -657,6 +693,16 @@ window.__ModuleLoader__.load({
             onClick: () => switchMode('chat'),
           }, t('chat')),
         ),
+        copyNotice ? h('div', {
+          'data-work-chat-copy-notice': '',
+          role: 'status',
+          style: {
+            position: 'fixed', left: '50%', bottom: 96, transform: 'translateX(-50%)',
+            zIndex: 200, maxWidth: 560,
+            padding: '6px 12px', borderRadius: 8, background: 'rgba(24,24,27,.92)', color: '#fff',
+            fontSize: 12, lineHeight: 1.5, whiteSpace: 'normal', wordBreak: 'break-word', pointerEvents: 'none',
+          },
+        }, copyNotice) : null,
         ctxMenu && menuItems.length > 0 ? h('div', {
           key: 'ctx-backdrop',
           style: { position: 'fixed', inset: 0, zIndex: 90, pointerEvents: 'auto', background: 'transparent' },

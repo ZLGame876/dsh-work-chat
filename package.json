@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-work-chat",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Work / Web Chat dual-mode toggle for DSH desktop: Work is the native DSH agent UI; Web Chat embeds chat.deepseek.com in a leased Electron webview.",
